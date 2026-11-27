@@ -1,0 +1,4 @@
+# Shell scripts and the files examples/ hands to sshd, PAM and sh run on Linux: LF in every checkout,
+# also a Windows one, or /bin/sh reads "\r" as part of every line.
+*.sh            text eol=lf
+examples/*      text eol=lf

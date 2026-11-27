@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>org.GraphDefined.Vanaheimr.Hermod.SSH.TOTPTool</RootNamespace>
+    <!-- The name it is installed and called by: /usr/local/bin/hermod-ssh-totp. -->
+    <AssemblyName>hermod-ssh-totp</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <!-- `dotnet publish -r linux-x64 -c Release` gives one native file, which pam_exec and ssh start
+       without any .NET runtime on the machine and in a few milliseconds. NativeAOT compiles on the
+       platform it builds for, so a Linux binary is built on Linux (see README.md, "Building"). -->
+  <PropertyGroup>
+    <PublishAot>true</PublishAot>
+    <StripSymbols>true</StripSymbols>
+    <OptimizationPreference>Size</OptimizationPreference>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SSHTOTPToolTests" />
+  </ItemGroup>
+
+  <!-- Which Hermod: this repository's own libs/Hermod - unless this repository is itself a submodule
+       in another one's libs/ next to a Hermod, as in SSHConformanceTests. Then that Hermod, so that
+       one Hermod is in the build and not two: the convention by which Hermod finds its Styx
+       (..\..\Styx). Decided from the directory alone, because NuGet's restore sees no property a
+       referencing project would hand down. -->
+  <PropertyGroup>
+    <_ToolRepository>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</_ToolRepository>
+    <_ToolRepositoryParent>$([System.IO.Path]::GetDirectoryName('$(_ToolRepository)'))</_ToolRepositoryParent>
+    <HermodRoot Condition="'$(HermodRoot)' == '' and '$([System.IO.Path]::GetFileName($(_ToolRepositoryParent)))' == 'libs' and Exists('$(_ToolRepositoryParent)/Hermod/Hermod/Hermod.csproj')">$(_ToolRepositoryParent)/Hermod/</HermodRoot>
+    <HermodRoot Condition="'$(HermodRoot)' == ''">$(_ToolRepository)/libs/Hermod/</HermodRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(HermodRoot)Hermod/Hermod.csproj" />
+  </ItemGroup>
+
+</Project>

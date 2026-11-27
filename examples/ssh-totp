@@ -1,0 +1,18 @@
+#!/bin/sh
+#
+# ssh-totp: ssh with hermod-ssh-totp answering the server's one-time-password prompt.
+#
+#   ssh-totp alice@server.example
+#
+# ssh_config has no keyword for an askpass program - SSH_ASKPASS is read from the environment only -
+# so a wrapper like this one (or an alias) is the way to have it for some connections and not others.
+# The configuration is found by host and user, from OpenSSH's "(user@host) " in front of the prompt:
+#
+#   ~/.config/hermod-ssh-totp/server.example/alice.json      (chmod 600)
+
+SSH_ASKPASS="${SSH_ASKPASS_TOTP:-/usr/local/bin/hermod-ssh-totp}"
+SSH_ASKPASS_REQUIRE=force
+HERMOD_SSH_TOTP_CONFIG="${HERMOD_SSH_TOTP_CONFIG:-$HOME/.config/hermod-ssh-totp/%h/%u.json}"
+export SSH_ASKPASS SSH_ASKPASS_REQUIRE HERMOD_SSH_TOTP_CONFIG
+
+exec ssh "$@"

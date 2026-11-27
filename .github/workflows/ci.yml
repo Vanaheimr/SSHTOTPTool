@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  # Pull requests: one run per branch, newest wins. Pushes: one run per commit,
+  # and nothing cancels anything - a commit with no verdict is a hole nobody
+  # comes back to fill. The same arrangement as Hermod and the other
+  # repositories of this stack.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+
+  # ---------------------------------------------------------------------------
+  # One leg per platform the tool is used on:
+  #
+  #  * Windows, where it is developed, and where ssh.exe can use it as its
+  #    askpass program.
+  #  * Debian 13, where sshd runs it from PAM. GitHub has no Debian runner
+  #    image, so this leg is an Ubuntu runner carrying a debian:13 container -
+  #    which is also what lets the OpenSSH end-to-end test rewrite
+  #    /etc/pam.d/sshd: it belongs to nobody but this run.
+  #
+  # fail-fast is off: "red on exactly one platform" is the most useful thing a
+  # two-leg matrix says, so one leg must not cancel the other.
+  # ---------------------------------------------------------------------------
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            leg: windows-latest
+            rid: win-x64
+          - os: ubuntu-latest
+            container: debian:13
+            leg: debian-13-container
+            rid: linux-x64
+    name: ${{ matrix.leg }}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+
+      - name: Allow long paths (Windows)
+        if: runner.os == 'Windows'
+        run: git config --system core.longpaths true
+
+      # Before the checkout: without git, actions/checkout falls back to a
+      # tarball, which brings no submodules. The rest is what .NET needs on a
+      # bare Debian, plus clang and zlib for NativeAOT. HTTP/1.1, because
+      # Debian's git over HTTP/2 to github.com has dropped a submodule fetch in
+      # this stack's CI before ("Error in the HTTP2 framing layer").
+      - name: Install prerequisites (Debian container)
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libicu76 libssl3t64 libstdc++6 tzdata clang zlib1g-dev
+          git config --system http.version HTTP/1.1
+          git config --global --add safe.directory '*'
+
+      # Hermod and Styx at the commits this repository pins.
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Build
+        run: dotnet build SSHTOTPTool.slnx --configuration Release
+
+      # The vectors, the commands as pam_exec and ssh call them, and the tool as
+      # a process.
+      - name: Test
+        timeout-minutes: 10
+        run: dotnet test SSHTOTPToolTests/SSHTOTPToolTests.csproj --configuration Release --no-build --logger "console;verbosity=normal" --logger "trx;LogFileName=${{ matrix.leg }}.trx" --results-directory artifacts
+
+      # The binary that is installed: NativeAOT, one file, no runtime needed.
+      - name: Publish (NativeAOT)
+        run: dotnet publish SSHTOTPTool/SSHTOTPTool.csproj --configuration Release --runtime ${{ matrix.rid }} --output publish
+
+      - name: The native binary runs
+        shell: bash
+        run: |
+          ls -la publish
+          ./publish/hermod-ssh-totp version
+          ./publish/hermod-ssh-totp help > /dev/null
+
+      # The question everything else is for: does an unmodified sshd, with the
+      # files of examples/ as they are, let in exactly whom it should - asked by
+      # an unmodified ssh with the tool as its askpass?
+      - name: OpenSSH against OpenSSH (Debian)
+        if: matrix.leg == 'debian-13-container'
+        timeout-minutes: 5
+        run: bash e2e/openssh-pam-exec.sh publish/hermod-ssh-totp
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ matrix.leg }}
+          path: artifacts/*.trx
+
+      - name: Upload the binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: hermod-ssh-totp-${{ matrix.rid }}
+          path: |
+            publish/hermod-ssh-totp
+            publish/hermod-ssh-totp.exe
+          if-no-files-found: error

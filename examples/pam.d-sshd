@@ -1,0 +1,34 @@
+# /etc/pam.d/sshd for hermod-ssh-totp on Debian 13 (trixie).
+#
+# sshd asks PAM under the service name "sshd", whatever it is started as, so this is the file to
+# change - and it replaces Debian's "@include common-auth": with it, PAM would ask for the account
+# password as well, and pam_unix would be handed the token as one (expose_authtok sets PAM_AUTHTOK).
+#
+# The order of the factors is sshd's, not PAM's: sshd_config says
+#     AuthenticationMethods publickey,keyboard-interactive:pam
+# so PAM is asked only after the key was accepted, and asks for nothing but the token.
+
+# The token: pam_exec prompts "Password: " (its own prompt, fixed), hands the answer to the tool on
+# standard input, and the exit code decides. %u is the tool's own token, filled from PAM_USER.
+# log= keeps what the tool says ("accepted for alice" / "refused for alice: ..."); never the token.
+auth       required     pam_exec.so expose_authtok quiet log=/var/log/hermod-ssh-totp.log /usr/local/bin/hermod-ssh-totp verify --config /etc/hermod-ssh-totp/%u.json
+
+# pam_exec has no credentials to establish. sshd calls pam_setcred() after a successful sign-in, and
+# a stack in which no module answers it fails the login with "PAM: pam_setcred(): Permission denied".
+auth       optional     pam_permit.so
+
+# What Debian's own /etc/pam.d/sshd has after its auth section, unchanged.
+account    required     pam_nologin.so
+@include common-account
+session [success=ok ignore=ignore module_unknown=ignore default=bad]        pam_selinux.so close
+session    required     pam_loginuid.so
+session    optional     pam_keyinit.so force revoke
+@include common-session
+session    optional     pam_motd.so  motd=/run/motd.dynamic
+session    optional     pam_motd.so noupdate
+session    optional     pam_mail.so standard noenv
+session    required     pam_limits.so
+session    required     pam_env.so
+session    required     pam_env.so envfile=/etc/default/locale
+session [success=ok ignore=ignore module_unknown=ignore default=bad]        pam_selinux.so open
+@include common-password

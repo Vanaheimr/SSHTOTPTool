@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/Dependencies/">
+    <Project Path="libs/Hermod/Hermod/Hermod.csproj" />
+    <Project Path="libs/Styx/Styx/Styx.csproj" />
+  </Folder>
+  <Project Path="SSHTOTPTool/SSHTOTPTool.csproj" />
+  <Project Path="SSHTOTPToolTests/SSHTOTPToolTests.csproj" />
+</Solution>
