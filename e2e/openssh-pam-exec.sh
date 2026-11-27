@@ -89,11 +89,21 @@ HostKey $work/host_ed25519
 PidFile $work/sshd.pid
 PrintMotd no
 LogLevel VERBOSE
-# The failures below are deliberate: OpenSSH 9.8+ would otherwise punish 127.0.0.1 for them and drop the next login.
-PerSourcePenalties no
 EOF
 
 mkdir -p /run/sshd
+
+# The failures below are deliberate: OpenSSH 9.8+ would otherwise punish 127.0.0.1 for them and drop
+# the next login. An older sshd has no penalties - and does not start with a keyword it does not know
+# ("Bad configuration option: PerSourcePenalties"), so the line goes in only where sshd -t takes it.
+cp "$work/sshd_config" "$work/sshd_config.base"
+echo "PerSourcePenalties no" >> "$work/sshd_config"
+if ! "$sshd_bin" -t -f "$work/sshd_config" 2>/dev/null; then
+    cp "$work/sshd_config.base" "$work/sshd_config"
+fi
+"$sshd_bin" -t -f "$work/sshd_config"
+
+ssh -V
 "$sshd_bin" -D -e -f "$work/sshd_config" 2> "$work/sshd.log" &
 sshd_pid=$!
 

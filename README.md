@@ -126,11 +126,21 @@ along). Only `hermod-ssh-totp` is needed. For `linux-arm64`, build on arm64. On 
 build tools. Without NativeAOT, a framework-dependent `dotnet build` works everywhere .NET 11 is
 installed; see the note on `pam_exec`'s environment under [Troubleshooting](#troubleshooting).
 
-The CI builds both and keeps the Linux binary as an artifact of every run.
+**A native binary needs the glibc it was built against, or a newer one.** Built on Debian 13, it
+needs glibc 2.38 or newer: it runs on Debian 13 and Ubuntu 24.04, while Ubuntu 22.04 (glibc 2.35)
+refuses it with ``version `GLIBC_2.38' not found``. Build on the oldest distribution you deploy to.
+
+The CI builds both and keeps the Linux binary, built on Debian 13, as an artifact of every run.
 
 ## The server: sshd and PAM
 
-Verified with OpenSSH 10.0p2 and Linux-PAM 1.7.0 on Debian 13 (trixie).
+Verified with the files of [examples/](examples/) on:
+
+| Distribution | OpenSSH | Linux-PAM |
+|---|---|---|
+| Debian 13 (trixie) | 10.0p2 | 1.7.0 |
+| Ubuntu 24.04 | 9.6p1 | 1.5.3 |
+| Ubuntu 22.04 (binary built there) | 8.9p1 | 1.4.0 |
 
 **1. One configuration per user**, readable by root alone:
 
@@ -271,6 +281,8 @@ Where both ends are Hermod, prefer the session-bound `totp@open.charging.cloud`
 | Nothing in the `log=` file | The PAM file is not the one sshd reads (`/etc/pam.d/sshd`), or `UsePAM no`, or `KbdInteractiveAuthentication no` |
 | `… is accessible to others than its owner` | `chmod 600` the configuration |
 | `names the user (%u), and no user name is known` (askpass) | The prompt lacks OpenSSH's `(user@host) ` (older ssh, or not keyboard-interactive). Give `--user`/`--host`, or use a path without tokens |
+| ``version `GLIBC_2.38' not found`` | The binary was built on a newer distribution than the one it runs on. Build it on the oldest one |
+| `Bad configuration option: PerSourcePenalties` | That keyword exists from OpenSSH 9.8 on. An older sshd has no penalties to switch off, so leave it out |
 | The login is dropped after a few failed attempts | `PerSourcePenalties` (OpenSSH 9.8+) punishes the address. That is intended |
 | A framework-dependent build works by hand but not from pam_exec | pam_exec starts the program with an empty environment, so an apphost may not find the .NET runtime. Use the NativeAOT binary, or a wrapper that runs `/usr/share/dotnet/dotnet hermod-ssh-totp.dll` |
 
