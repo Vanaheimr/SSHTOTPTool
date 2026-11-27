@@ -1,5 +1,7 @@
 # hermod-ssh-totp
 
+[![CI](https://github.com/Vanaheimr/SSHTOTPTool/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/SSHTOTPTool/actions/workflows/ci.yml)
+
 **Hermod's time-based one-time password for an unmodified OpenSSH.** `sshd` checks the token
 through PAM (`pam_exec`), and `ssh` sends it through `SSH_ASKPASS`. Neither OpenSSH nor its source
 is touched. The same token is what a [Hermod](https://github.com/Vanaheimr/Hermod) SSH server asks
