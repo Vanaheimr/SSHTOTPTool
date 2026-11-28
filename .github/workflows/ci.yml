@@ -168,7 +168,9 @@ jobs:
               fi
               "$binary" version
           else
-              llvm-readelf --program-headers "$binary" | grep -q ld-musl
+              # Not grep -q: it stops reading at the first match, and pipefail takes
+              # llvm-readelf's SIGPIPE for a failure.
+              llvm-readelf --program-headers "$binary" | grep ld-musl > /dev/null
           fi
 
       - name: Upload the binary
