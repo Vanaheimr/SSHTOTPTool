@@ -18,14 +18,13 @@ concurrency:
 jobs:
 
   # ---------------------------------------------------------------------------
-  # One leg per platform the tool is used on:
+  # Build and unit tests, one leg per platform the tool is developed on:
   #
   #  * Windows, where it is developed, and where ssh.exe can use it as its
-  #    askpass program.
-  #  * Debian 13, where sshd runs it from PAM. GitHub has no Debian runner
-  #    image, so this leg is an Ubuntu runner carrying a debian:13 container -
-  #    which is also what lets the OpenSSH end-to-end test rewrite
-  #    /etc/pam.d/sshd: it belongs to nobody but this run.
+  #    askpass program. Its binary is the win-x64 artifact.
+  #  * Debian 13, the README's "build it yourself" path: a native build on the
+  #    machine it runs on. The Linux artifacts come from the portable builds
+  #    below, not from here.
   #
   # fail-fast is off: "red on exactly one platform" is the most useful thing a
   # two-leg matrix says, so one leg must not cancel the other.
@@ -92,14 +91,6 @@ jobs:
           ./publish/hermod-ssh-totp version
           ./publish/hermod-ssh-totp help > /dev/null
 
-      # The question everything else is for: does an unmodified sshd, with the
-      # files of examples/ as they are, let in exactly whom it should - asked by
-      # an unmodified ssh with the tool as its askpass?
-      - name: OpenSSH against OpenSSH (Debian)
-        if: matrix.leg == 'debian-13-container'
-        timeout-minutes: 5
-        run: bash e2e/openssh-pam-exec.sh publish/hermod-ssh-totp
-
       - name: Upload test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -107,11 +98,140 @@ jobs:
           name: test-results-${{ matrix.leg }}
           path: artifacts/*.trx
 
+      - name: Upload the binary (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: hermod-ssh-totp-${{ matrix.rid }}
+          path: publish/hermod-ssh-totp.exe
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # The Linux binaries that are handed out. A NativeAOT binary links against
+  # the C library of the machine that builds it and then needs that version or
+  # a newer one - built on Debian 13, glibc 2.38, which Ubuntu 22.04 does not
+  # have. So these are built the way .NET builds its own: in .NET's cross-build
+  # images, against the old sysroot they carry (Ubuntu 18.04 for glibc, Alpine
+  # for musl). The result needs no newer C library than .NET itself does.
+  #
+  # The check after the build is the point of the job: a glibc binary that asks
+  # for more than GLIBC_2.27 fails it, before any distribution can.
+  # ---------------------------------------------------------------------------
+  portable-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            image: mcr.microsoft.com/dotnet-buildtools/prereqs:azurelinux-3.0-net11.0-cross-amd64
+          - rid: linux-musl-x64
+            image: mcr.microsoft.com/dotnet-buildtools/prereqs:azurelinux-3.0-net11.0-cross-amd64-musl
+    name: portable ${{ matrix.rid }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+
+      # The checkout belongs to another user than the container's root, and a
+      # git that refuses it ("dubious ownership") leaves the version unstamped.
+      - name: Trust the checkout
+        run: |
+          git config --system http.version HTTP/1.1
+          git config --global --add safe.directory '*'
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Publish (NativeAOT, against the image's sysroot)
+        run: >
+          dotnet publish SSHTOTPTool/SSHTOTPTool.csproj --configuration Release --runtime ${{ matrix.rid }} --output publish
+          -p:SysRoot=/crossrootfs/x64 -p:LinkerFlavor=lld -p:ObjCopyName=llvm-objcopy
+
+      - name: What the binary asks of the machine
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=publish/hermod-ssh-totp
+          ls -la "$binary"
+          llvm-readelf --program-headers "$binary" | grep -i 'interpreter'
+          llvm-readelf --dynamic "$binary" | grep NEEDED
+          if [ "${{ matrix.rid }}" = linux-x64 ]; then
+              newest="$(llvm-objdump -T "$binary" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -V | tail -1)"
+              echo "newest glibc symbol version: $newest"
+              if [ "$(printf '%s\n' "$newest" 2.27 | sort -V | tail -1)" != 2.27 ]; then
+                  echo "::error::the binary needs glibc $newest, more than the 2.27 of the sysroot it was meant to be built against"
+                  exit 1
+              fi
+              "$binary" version
+          else
+              llvm-readelf --program-headers "$binary" | grep -q ld-musl
+          fi
+
       - name: Upload the binary
         uses: actions/upload-artifact@v7
         with:
           name: hermod-ssh-totp-${{ matrix.rid }}
-          path: |
-            publish/hermod-ssh-totp
-            publish/hermod-ssh-totp.exe
+          path: publish/hermod-ssh-totp
           if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # The question everything else is for: does an unmodified sshd, configured as
+  # the README says, let in exactly whom it should - asked by an unmodified ssh
+  # with the tool as its askpass? On the distributions and OpenSSH releases it
+  # is used on, each with the binary that is handed out, not one built there.
+  #
+  # The span: OpenSSH 8.9p1 (Ubuntu 22.04) to the newest Fedora ships;
+  # Linux-PAM 1.4 to 1.7; OpenSSL 3.0 to 4.0; glibc 2.34 (the RHEL family) to
+  # the newest; musl on Alpine. Debian 11 is out of support and its packages are
+  # gone from the mirrors. Each leg rewrites /etc/pam.d/sshd of its own
+  # container.
+  # ---------------------------------------------------------------------------
+  openssh-e2e:
+    needs: portable-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:12
+            rid: linux-x64
+          - image: debian:13
+            rid: linux-x64
+          - image: ubuntu:22.04
+            rid: linux-x64
+          - image: ubuntu:24.04
+            rid: linux-x64
+          - image: fedora:latest
+            rid: linux-x64
+          - image: almalinux:9
+            rid: linux-x64
+          - image: alpine:latest
+            rid: linux-musl-x64
+    name: e2e ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+
+      # The script is bash; Alpine has none to begin with.
+      - name: bash (Alpine)
+        if: startsWith(matrix.image, 'alpine')
+        shell: sh
+        run: apk add --no-cache bash
+
+      # e2e/ and examples/ only: no submodules, so no git is needed.
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: hermod-ssh-totp-${{ matrix.rid }}
+          path: bin
+
+      - name: OpenSSH against OpenSSH
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          chmod +x bin/hermod-ssh-totp
+          bash e2e/openssh-pam-exec.sh bin/hermod-ssh-totp

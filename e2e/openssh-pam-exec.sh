@@ -7,8 +7,14 @@
 #
 # It rewrites /etc/pam.d/sshd for as long as it runs and puts it back afterwards,
 # adds two users and installs OpenSSH if it is missing - so it is meant for a
-# throwaway machine: a container (the CI's debian:13 leg) or a VM. It refuses to
-# run anywhere else unless HERMOD_SSH_TOTP_E2E_ON_THIS_MACHINE=1 says so.
+# throwaway machine: a container (the CI's distribution matrix) or a VM. It
+# refuses to run anywhere else unless HERMOD_SSH_TOTP_E2E_ON_THIS_MACHINE=1 says so.
+#
+# It runs on the distributions the CI checks - Debian and Ubuntu (apt), Fedora and
+# the RHEL family (dnf), Alpine (apk) - and does on each what the README says to do
+# there: on Debian and Ubuntu examples/pam.d-sshd as it is; elsewhere the auth
+# lines of that file in place of the distribution's own, and the rest of the
+# distribution's /etc/pam.d/sshd kept.
 #
 # What it shows:
 #   1. publickey + the token of alice's configuration lets alice in;
@@ -31,12 +37,34 @@ if [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ] && [ "${HERMOD_SSH_TOTP_E
     exit 2
 fi
 
-if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then
-    apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server openssh-client >/dev/null
+# --- OpenSSH, and what the steps below use ---------------------------------------------------------
+
+# Alpine's plain sshd is built without PAM; openssh-server-pam brings sshd.pam beside it.
+find_sshd() {
+    if   [ -x /usr/sbin/sshd.pam ]; then echo /usr/sbin/sshd.pam
+    elif [ -f /etc/alpine-release ]; then return 1
+    elif command -v sshd >/dev/null 2>&1; then command -v sshd
+    elif [ -x /usr/sbin/sshd ]; then echo /usr/sbin/sshd
+    else return 1
+    fi
+}
+
+if ! find_sshd >/dev/null || ! command -v ssh >/dev/null 2>&1 || ! command -v useradd >/dev/null 2>&1 || ! command -v su >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server openssh-client >/dev/null
+    elif command -v dnf >/dev/null 2>&1; then
+        dnf -q -y install openssh-server openssh-clients shadow-utils util-linux >/dev/null
+    elif command -v apk >/dev/null 2>&1; then
+        # libssl3: .NET's cryptography loads libssl and libcrypto, and openssh needs only the latter.
+        apk add -q openssh-server-pam openssh-client openssh-keygen linux-pam shadow libssl3 >/dev/null
+    else
+        echo "No apt-get, dnf or apk here: install openssh-server and openssh-client by hand." >&2
+        exit 2
+    fi
 fi
 
-sshd_bin="$(command -v sshd || echo /usr/sbin/sshd)"
+sshd_bin="$(find_sshd)"
 examples="$(cd "$(dirname "$0")/../examples" && pwd)"
 work="$(mktemp -d)"
 tool=/usr/local/bin/hermod-ssh-totp
@@ -51,6 +79,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
+[ -f /etc/os-release ] && (. /etc/os-release && echo "$PRETTY_NAME")
+install -d /usr/local/bin
 install -m 0755 "$tool_source" "$tool"
 "$tool" version
 
@@ -67,10 +97,12 @@ rm -f /etc/hermod-ssh-totp/*.json
 "$tool" new --config /etc/hermod-ssh-totp/bob.json   --validity 30 --length 12 --alphabet 0123456789 --hash SHA512
 
 # Each client keeps its copy by host and user, as askpass finds it: ~/.config/hermod-ssh-totp/%h/%u.json.
+# By the user's own group, whatever it is called: not every useradd makes one of the user's name.
 for user in alice bob; do
     home="$(getent passwd "$user" | cut -d: -f6)"
-    install -d -m 0700 -o "$user" -g "$user" "$home/.config" "$home/.config/hermod-ssh-totp" "$home/.config/hermod-ssh-totp/127.0.0.1"
-    install -m 0600 -o "$user" -g "$user" "/etc/hermod-ssh-totp/$user.json" "$home/.config/hermod-ssh-totp/127.0.0.1/$user.json"
+    group="$(id -gn "$user")"
+    install -d -m 0700 -o "$user" -g "$group" "$home/.config" "$home/.config/hermod-ssh-totp" "$home/.config/hermod-ssh-totp/127.0.0.1"
+    install -m 0600 -o "$user" -g "$group" "/etc/hermod-ssh-totp/$user.json" "$home/.config/hermod-ssh-totp/127.0.0.1/$user.json"
 done
 
 # --- sshd: publickey, then keyboard-interactive through PAM ---------------------------------------
@@ -78,7 +110,19 @@ done
 # The README's files, as they are: what is documented is what is tested. Only the log moves into
 # the workspace, so that this run reads its own.
 cp -p /etc/pam.d/sshd "$work/pam.d-sshd.orig"
-sed "s#log=/var/log/hermod-ssh-totp.log#log=$log#" "$examples/pam.d-sshd" > /etc/pam.d/sshd
+if [ -f /etc/debian_version ]; then
+    sed "s#log=/var/log/hermod-ssh-totp.log#log=$log#" "$examples/pam.d-sshd" > /etc/pam.d/sshd
+else
+    # Elsewhere, as the README says for every other distribution: the auth lines of the example in
+    # place of the distribution's own ("auth substack password-auth", "auth include base-auth", ...),
+    # and its account, password and session lines as they are.
+    {
+        sed -n "s#log=/var/log/hermod-ssh-totp.log#log=$log#; /^auth[[:space:]]/p" "$examples/pam.d-sshd"
+        grep -vE '^[[:space:]]*-?auth[[:space:]]' "$work/pam.d-sshd.orig"
+    } > /etc/pam.d/sshd
+fi
+echo "--- /etc/pam.d/sshd ---"
+grep -vE '^[[:space:]]*(#|$)' /etc/pam.d/sshd
 
 ssh-keygen -q -t ed25519 -N "" -f "$work/host_ed25519"
 cat > "$work/sshd_config" <<EOF
@@ -152,7 +196,7 @@ rm -f /tmp/alice-wrong.json
 expect "the key alone does not" out \
        "$(login alice '~/.config/hermod-ssh-totp/%h/%u.json' -o KbdInteractiveAuthentication=no)"
 
-install -m 0600 -o bob -g bob /etc/hermod-ssh-totp/alice.json /tmp/bob-has-alices.json
+install -m 0600 -o bob -g "$(id -gn bob)" /etc/hermod-ssh-totp/alice.json /tmp/bob-has-alices.json
 expect "alice's token is not bob's" out \
        "$(login bob /tmp/bob-has-alices.json)"
 rm -f /tmp/bob-has-alices.json

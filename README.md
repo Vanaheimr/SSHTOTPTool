@@ -126,21 +126,54 @@ along). Only `hermod-ssh-totp` is needed. For `linux-arm64`, build on arm64. On 
 build tools. Without NativeAOT, a framework-dependent `dotnet build` works everywhere .NET 11 is
 installed; see the note on `pam_exec`'s environment under [Troubleshooting](#troubleshooting).
 
-**A native binary needs the glibc it was built against, or a newer one.** Built on Debian 13, it
-needs glibc 2.38 or newer: it runs on Debian 13 and Ubuntu 24.04, while Ubuntu 22.04 (glibc 2.35)
-refuses it with ``version `GLIBC_2.38' not found``. Build on the oldest distribution you deploy to.
+**A native binary needs the C library it was built against, or a newer one.** Built as above on
+Debian 13, it needs glibc 2.38 or newer, and Ubuntu 22.04 (glibc 2.35) refuses it with
+``version `GLIBC_2.38' not found``. That is fine for a binary that stays on the machine it was built
+on, but not for one that is copied to others.
 
-The CI builds both and keeps the Linux binary, built on Debian 13, as an artifact of every run.
+**The binaries the CI hands out are built the way .NET builds its own**: in .NET's cross-build
+images, against the old sysroot they carry. Each CI run keeps them as artifacts:
+
+| Artifact | Runs on | Needs |
+|---|---|---|
+| `hermod-ssh-totp-linux-x64` | every glibc distribution of the last years, x86-64 | glibc 2.27 or newer (Ubuntu 18.04, Debian 10, RHEL 8 and later); the CI fails the build if it asks for more |
+| `hermod-ssh-totp-linux-musl-x64` | Alpine and other musl distributions, x86-64 | musl |
+| `hermod-ssh-totp-win-x64` | Windows, as `ssh.exe`'s askpass | — |
+
+On Linux, both need OpenSSL's `libssl` and `libcrypto` (1.1, 3 or 4), which .NET loads at run time
+for the HMAC. Where OpenSSH is installed, `libcrypto` is there. On Alpine, add `libssl3` as well.
+
+The same portable build at home, with Docker:
+
+```sh
+docker run --rm -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet-buildtools/prereqs:azurelinux-3.0-net11.0-cross-amd64 sh -c '
+  curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 11.0 --install-dir /opt/dotnet &&
+  git config --global --add safe.directory "*" &&
+  /opt/dotnet/dotnet publish SSHTOTPTool/SSHTOTPTool.csproj -c Release -r linux-x64 -o out/linux-x64 \
+      -p:SysRoot=/crossrootfs/x64 -p:LinkerFlavor=lld -p:ObjCopyName=llvm-objcopy'
+```
+
+For musl, use the image `…-cross-amd64-musl` and `-r linux-musl-x64`. The files in `out/` then
+belong to root.
 
 ## The server: sshd and PAM
 
-Verified with the files of [examples/](examples/) on:
+Tested by the CI on every commit, with the portable binaries above and the steps below
+([e2e/openssh-pam-exec.sh](e2e/openssh-pam-exec.sh)):
 
-| Distribution | OpenSSH | Linux-PAM |
-|---|---|---|
-| Debian 13 (trixie) | 10.0p2 | 1.7.0 |
-| Ubuntu 24.04 | 9.6p1 | 1.5.3 |
-| Ubuntu 22.04 (binary built there) | 8.9p1 | 1.4.0 |
+| Distribution | OpenSSH | Linux-PAM | OpenSSL | Binary |
+|---|---|---|---|---|
+| Debian 12 (bookworm) | 9.2p1 | 1.5.2 | 3.0 | `linux-x64` |
+| Debian 13 (trixie) | 10.0p2 | 1.7.0 | 3.5 | `linux-x64` |
+| Ubuntu 22.04 | 8.9p1 | 1.4.0 | 3.0 | `linux-x64` |
+| Ubuntu 24.04 | 9.6p1 | 1.5.3 | 3.0 | `linux-x64` |
+| Fedora 45 | 10.6p1 | 1.7.2 | 4.0 | `linux-x64` |
+| AlmaLinux 9 (RHEL 9 family) | 9.9p1 | 1.5.1 | 3.5 | `linux-x64` |
+| Alpine 3.24 | 10.3p1 | 1.7.1 | 3.5 | `linux-musl-x64` |
+
+`fedora:latest` and `alpine:latest` move along with their releases. askpass needs OpenSSH 8.4 or
+newer on the client, for the `(user@host) ` in front of the prompt (see
+[Troubleshooting](#troubleshooting)). The server side has no such lower limit.
 
 **1. One configuration per user**, readable by root alone:
 
@@ -151,8 +184,15 @@ sudo hermod-ssh-totp new --config /etc/hermod-ssh-totp/alice.json
 
 **2. PAM.** sshd asks PAM under the service name `sshd`, whatever it is started as. Copies of the
 binary and `SshdAuthPath` do not change that (checked against 10.0p2), so `/etc/pam.d/sshd` is the
-file to change. Replace its `@include common-auth` with the two `auth` lines of
-[examples/pam.d-sshd](examples/pam.d-sshd):
+file to change. Replace its `auth` lines with the two of
+[examples/pam.d-sshd](examples/pam.d-sshd), and keep its `account`, `password` and `session` lines
+as they are:
+
+| Distribution | The `auth` lines to replace |
+|---|---|
+| Debian, Ubuntu | `@include common-auth` ([examples/pam.d-sshd](examples/pam.d-sshd) is the whole file for Debian 13) |
+| Fedora, RHEL, AlmaLinux, Rocky | `auth substack password-auth` and `auth include postlogin` |
+| Alpine | `auth include base-auth` |
 
 ```
 auth  required  pam_exec.so expose_authtok quiet log=/var/log/hermod-ssh-totp.log /usr/local/bin/hermod-ssh-totp verify --config /etc/hermod-ssh-totp/%u.json
@@ -185,8 +225,12 @@ and asks for nothing but the token. If only some accounts should need a token, p
 `AuthenticationMethods` into a `Match Group …` block.
 
 ```sh
-sudo sshd -t && sudo systemctl reload ssh
+sudo sshd -t && sudo systemctl reload ssh       # Debian, Ubuntu; "sshd" on Fedora and RHEL
 ```
+
+On Alpine, the PAM-enabled sshd is a package of its own: `apk add openssh-server-pam` brings
+`/usr/sbin/sshd.pam`, which OpenRC's `/etc/init.d/sshd` starts in place of the plain `sshd` once it
+is installed. Check the configuration with `/usr/sbin/sshd.pam -t`.
 
 Keep a root shell open until a sign-in with the token has worked.
 
@@ -281,7 +325,9 @@ Where both ends are Hermod, prefer the session-bound `totp@open.charging.cloud`
 | Nothing in the `log=` file | The PAM file is not the one sshd reads (`/etc/pam.d/sshd`), or `UsePAM no`, or `KbdInteractiveAuthentication no` |
 | `… is accessible to others than its owner` | `chmod 600` the configuration |
 | `names the user (%u), and no user name is known` (askpass) | The prompt lacks OpenSSH's `(user@host) ` (older ssh, or not keyboard-interactive). Give `--user`/`--host`, or use a path without tokens |
-| ``version `GLIBC_2.38' not found`` | The binary was built on a newer distribution than the one it runs on. Build it on the oldest one |
+| ``version `GLIBC_2.38' not found`` | The binary was built on a newer distribution than the one it runs on. Use the portable `linux-x64` binary, or build it [the portable way](#building-and-installing) |
+| `No usable version of libssl was found` | .NET finds no OpenSSL to compute the HMAC with. Install `libssl3` (Alpine), `libssl3`/`libssl3t64` (Debian, Ubuntu) or `openssl-libs` (Fedora, RHEL) |
+| Nothing in the `log=` file on Alpine | Alpine's plain `sshd` is built without PAM. Install `openssh-server-pam` and run `/usr/sbin/sshd.pam` |
 | `Bad configuration option: PerSourcePenalties` | That keyword exists from OpenSSH 9.8 on. An older sshd has no penalties to switch off, so leave it out |
 | The login is dropped after a few failed attempts | `PerSourcePenalties` (OpenSSH 9.8+) punishes the address. That is intended |
 | A framework-dependent build works by hand but not from pam_exec | pam_exec starts the program with an empty environment, so an apphost may not find the .NET runtime. Use the NativeAOT binary, or a wrapper that runs `/usr/share/dotnet/dotnet hermod-ssh-totp.dll` |
@@ -326,10 +372,13 @@ hermod-ssh-totp version | help
 
 - **OpenSSH against OpenSSH** ([e2e/openssh-pam-exec.sh](e2e/openssh-pam-exec.sh)): the files of
   `examples/` used as they are, with users that are let in, a wrong token, the key alone and
-  swapped tokens. It rewrites `/etc/pam.d/sshd` while it runs, so it runs in a container only:
+  swapped tokens. It installs what it needs with apt, dnf or apk. It rewrites `/etc/pam.d/sshd`
+  while it runs, so it runs in a container only. The CI runs it on every distribution of the
+  table [above](#the-server-sshd-and-pam):
 
   ```sh
-  docker run --rm -v "$PWD:/src" debian:13 bash /src/e2e/openssh-pam-exec.sh /src/out/hermod-ssh-totp
+  docker run --rm -v "$PWD:/src" debian:13 bash /src/e2e/openssh-pam-exec.sh /src/out/linux-x64/hermod-ssh-totp
+  docker run --rm -v "$PWD:/src" alpine sh -c 'apk add -q bash && bash /src/e2e/openssh-pam-exec.sh /src/out/linux-musl-x64/hermod-ssh-totp'
   ```
 
 - **Hermod against OpenSSH** in
