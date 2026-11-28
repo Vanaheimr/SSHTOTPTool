@@ -26,13 +26,17 @@
     A file name holding a quote would otherwise take the condition apart, and a
     build that breaks over somebody's file name is a poor way to learn that.
 
-    Without git - a source archive, a build machine with no client, a checkout
-    git refuses as of "dubious ownership" (a container, a copied tree) - the
-    Execs fail, and the stamp reads "unknown". What a failing git prints is
-    never taken for an answer: ConsoleOutput carries standard error as well,
-    so each output counts only when its command exited with 0 - otherwise
-    "fatal: not a git repository" became the commit, and its lines the
-    changed files. A missing provenance is not a reason to be unable to build.
+    Without git - a source archive, a build machine with no client - the Execs
+    fail, ContinueOnError keeps the build going, and the stamp reads "unknown".
+    A missing provenance is not a reason to be unable to build.
+
+    What a git that failed said is never taken for an answer. ConsoleToMSBuild
+    collects the error stream together with the output, so a repository
+    without a commit yet - or a source archive on a machine that does have git
+    - once stamped "fatal: ambiguous argument 'HEAD' ..." as the commit and
+    "fatal: not a git repository ..." as the repository. Each answer now counts
+    only with exit code 0. A status that could not be asked marks the commit
+    dirty, because a clean tree is exactly what it could not confirm.
   -->
 
   <Target Name="StampGitProvenance"
@@ -42,47 +46,35 @@
           ConsoleToMSBuild="true"
           StandardOutputImportance="low"
           StandardErrorImportance="low"
-          IgnoreExitCode="true"
           ContinueOnError="true">
-      <Output TaskParameter="ConsoleOutput" PropertyName="_GitToplevelOutput" />
-      <Output TaskParameter="ExitCode"      PropertyName="_GitToplevelExit" />
+      <Output TaskParameter="ConsoleOutput" PropertyName="_GitToplevel" />
+      <Output TaskParameter="ExitCode"      PropertyName="_GitToplevelExitCode" />
     </Exec>
 
     <Exec Command="git -C &quot;$(MSBuildProjectDirectory)&quot; rev-parse HEAD"
           ConsoleToMSBuild="true"
           StandardOutputImportance="low"
           StandardErrorImportance="low"
-          IgnoreExitCode="true"
           ContinueOnError="true">
-      <Output TaskParameter="ConsoleOutput" PropertyName="_GitHeadOutput" />
-      <Output TaskParameter="ExitCode"      PropertyName="_GitHeadExit" />
+      <Output TaskParameter="ConsoleOutput" PropertyName="_GitHead" />
+      <Output TaskParameter="ExitCode"      PropertyName="_GitHeadExitCode" />
     </Exec>
 
     <Exec Command="git -C &quot;$(MSBuildProjectDirectory)&quot; status --porcelain"
           ConsoleToMSBuild="true"
           StandardOutputImportance="low"
           StandardErrorImportance="low"
-          IgnoreExitCode="true"
           ContinueOnError="true">
-      <Output TaskParameter="ConsoleOutput" ItemName="_GitStatusOutputLine" />
-      <Output TaskParameter="ExitCode"      PropertyName="_GitStatusExit" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_GitStatusLine" />
+      <Output TaskParameter="ExitCode"      PropertyName="_GitStatusExitCode" />
     </Exec>
 
     <PropertyGroup>
-      <_GitToplevel Condition="'$(_GitToplevelExit)' == '0'">$(_GitToplevelOutput)</_GitToplevel>
-      <_GitHead     Condition="'$(_GitHeadExit)'     == '0'">$(_GitHeadOutput)</_GitHead>
-    </PropertyGroup>
-
-    <ItemGroup>
-      <_GitStatusLine Include="@(_GitStatusOutputLine)" Condition="'$(_GitStatusExit)' == '0'" />
-    </ItemGroup>
-
-    <PropertyGroup>
       <_GitChangedFiles>@(_GitStatusLine->Count())</_GitChangedFiles>
-      <_GitRepository Condition="'$(_GitToplevel)' != ''">$([System.IO.Path]::GetFileName($(_GitToplevel.Trim())))</_GitRepository>
+      <_GitRepository Condition="'$(_GitToplevelExitCode)' == '0' and '$(_GitToplevel)' != ''">$([System.IO.Path]::GetFileName($(_GitToplevel.Trim())))</_GitRepository>
       <_GitRepository Condition="'$(_GitRepository)' == ''">unknown</_GitRepository>
-      <_GitCommit     Condition="'$(_GitHead)' != ''">$(_GitHead.Trim())</_GitCommit>
-      <_GitCommit     Condition="'$(_GitCommit)' != '' and '$(_GitChangedFiles)' != '0'">$(_GitCommit)-dirty</_GitCommit>
+      <_GitCommit     Condition="'$(_GitHeadExitCode)' == '0' and '$(_GitHead)' != ''">$(_GitHead.Trim())</_GitCommit>
+      <_GitCommit     Condition="'$(_GitCommit)' != '' and ('$(_GitStatusExitCode)' != '0' or '$(_GitChangedFiles)' != '0')">$(_GitCommit)-dirty</_GitCommit>
       <_GitCommit     Condition="'$(_GitCommit)' == ''">unknown</_GitCommit>
     </PropertyGroup>
 
