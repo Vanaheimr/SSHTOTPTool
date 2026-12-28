@@ -23,6 +23,8 @@ using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Diagnostics.CodeAnalysis;
 
+using org.GraphDefined.Vanaheimr.TOTP;
+
 #endregion
 
 namespace org.GraphDefined.Vanaheimr.Hermod.SSH.TOTPTool
@@ -290,7 +292,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.TOTPTool
 
             var hash     = TOTPHashAlgorithm.SHA256;
             if (CommandLine.Option("hash") is String hashText && !TOTPHashAlgorithmExtensions.TryParse(hashText, out hash))
-                return Fail(Context, $"Unknown hash algorithm '{hashText}' (SHA256, SHA384 or SHA512).");
+                return Fail(Context, $"Unknown hash algorithm '{hashText}' (SHA256, SHA384, SHA512, SHA3-256, SHA3-384 or SHA3-512).");
 
             // 32 characters of 62: about 190 bits, and no white space, which the generator refuses.
             var secret   = RandomNumberGenerator.GetString("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", 32);
@@ -373,7 +375,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.TOTPTool
                       Writes the current token.
 
                   hermod-ssh-totp new      --config PATH [--length N] [--validity SECONDS]
-                                           [--alphabet CHARS] [--hash SHA256|SHA384|SHA512]
+                                           [--alphabet CHARS]
+                                           [--hash SHA256|SHA384|SHA512|SHA3-256|SHA3-384|SHA3-512]
                       Writes a new configuration with a random shared secret (owner-only).
 
                   hermod-ssh-totp version | help

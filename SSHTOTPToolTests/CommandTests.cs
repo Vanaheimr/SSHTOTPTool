@@ -19,6 +19,8 @@
 
 using System.Text;
 
+using org.GraphDefined.Vanaheimr.TOTP;
+
 #endregion
 
 namespace org.GraphDefined.Vanaheimr.Hermod.SSH.TOTPTool.Tests
@@ -291,6 +293,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.TOTPTool.Tests
             var token = (await tool.RunAsync("generate", "--config", path)).StandardOutput.Trim();
             Assert.That(token, Does.Match("^[0-9]{10}$"));
             Assert.That((await tool.RunWithInputAsync(Bytes(token + "\0"), "verify", "--config", path)).ExitCode, Is.EqualTo(TOTPTool.Success));
+
+        }
+
+        [TestCase("SHA3-256", TOTPHashAlgorithm.SHA3_256)]
+        [TestCase("SHA3-384", TOTPHashAlgorithm.SHA3_384)]
+        [TestCase("SHA3-512", TOTPHashAlgorithm.SHA3_512)]
+        public async Task New_WritesAConfigurationWithSHA3_ThatWorks(String Hash, TOTPHashAlgorithm Expected)
+        {
+
+            using var tool = new ToolHarness();
+            var path       = Path.Combine(tool.Directory, "new.json");
+
+            var created    = await tool.RunAsync("new", "--config", path, "--hash", Hash);
+            Assert.That(created.ExitCode, Is.EqualTo(TOTPTool.Success), created.StandardError);
+
+            Assert.That(TokenConfiguration.TryLoad(path, out var config, out var error), Is.True, error);
+            Assert.That(config!.HashAlgorithm, Is.EqualTo(Expected));
+
+            var token      = (await tool.RunAsync("generate", "--config", path)).StandardOutput.Trim();
+            Assert.That((await tool.RunWithInputAsync(Bytes(token + "\0"), "verify", "--config", path)).ExitCode, Is.EqualTo(TOTPTool.Success));
+
+        }
+
+        [Test]
+        public async Task New_RefusesAHashItDoesNotKnow_AndNamesThoseItDoes()
+        {
+
+            using var tool = new ToolHarness();
+            var path       = Path.Combine(tool.Directory, "new.json");
+
+            var run        = await tool.RunAsync("new", "--config", path, "--hash", "MD5");
+
+            Assert.That(run.ExitCode,      Is.EqualTo(TOTPTool.Misconfigured));
+            Assert.That(run.StandardError, Does.Contain("SHA3-512"));
+            Assert.That(File.Exists(path), Is.False);
 
         }
 
