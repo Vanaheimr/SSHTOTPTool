@@ -87,7 +87,7 @@ A configuration is Hermod's `TOTPConfig` as JSON, the same JSON Hermod's HTTP an
 | `validityTime` | `30` | whole seconds, > 0: the length of a time slot |
 | `length` | `12` | 4…255 characters (beyond the hash length a token only repeats itself) |
 | `alphabet` | `0-9a-zA-Z` (Base62) | the characters a token is made of |
-| `hashAlgorithm` | `SHA256` | `SHA256`, `SHA384` or `SHA512` |
+| `hashAlgorithm` | `SHA256` | `SHA256`, `SHA384`, `SHA512`, `SHA3-256`, `SHA3-384` or `SHA3-512` |
 | `tlsChannelBinding` | | refused if `true`: no OpenSSH peer can take part in it |
 
 `hermod-ssh-totp new --config FILE` writes one with a random 32-character secret, owner-only:
@@ -351,7 +351,7 @@ hermod-ssh-totp generate --config PATH [--user NAME] [--host NAME]
     Writes the current token.
 
 hermod-ssh-totp new      --config PATH [--length N] [--validity SECONDS] [--alphabet CHARS]
-                         [--hash SHA256|SHA384|SHA512]
+                         [--hash SHA256|SHA384|SHA512|SHA3-256|SHA3-384|SHA3-512]
     Writes a new configuration with a random 32-character secret, owner-only, never over an
     existing file.
 

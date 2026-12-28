@@ -2,6 +2,8 @@
   <Folder Name="/Dependencies/">
     <Project Path="libs/Hermod/Hermod/Hermod.csproj" />
     <Project Path="libs/Styx/Styx/Styx.csproj" />
+    <Project Path="libs/MetrologicalCBOR.NET/MetrologicalCBOR/MetrologicalCBOR.csproj" />
+    <Project Path="libs/TOTP.NET/TOTP/TOTP.csproj" />
   </Folder>
   <Project Path="SSHTOTPTool/SSHTOTPTool.csproj" />
   <Project Path="SSHTOTPToolTests/SSHTOTPToolTests.csproj" />
