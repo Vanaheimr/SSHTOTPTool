@@ -169,7 +169,7 @@ Tested by the CI on every commit, with the portable binaries above and the steps
 | Ubuntu 24.04 | 9.6p1 | 1.5.3 | 3.0 | `linux-x64` |
 | Fedora 45 | 10.6p1 | 1.7.2 | 4.0 | `linux-x64` |
 | AlmaLinux 9 (RHEL 9 family) | 9.9p1 | 1.5.1 | 3.5 | `linux-x64` |
-| Alpine 3.24 | 10.3p1 | 1.7.1 | 3.5 | `linux-musl-x64` |
+| Alpine 3.25 | 10.6p2 | 1.7.3 | 3.5 | `linux-musl-x64` |
 
 `fedora:latest` and `alpine:latest` move along with their releases. askpass needs OpenSSH 8.4 or
 newer on the client, for the `(user@host) ` in front of the prompt (see
@@ -194,10 +194,23 @@ as they are:
 | Fedora, RHEL, AlmaLinux, Rocky | `auth substack password-auth` and `auth include postlogin` |
 | Alpine | `auth include base-auth` |
 
+The two lines that replace them:
+
 ```
 auth  required  pam_exec.so expose_authtok quiet log=/var/log/hermod-ssh-totp.log /usr/local/bin/hermod-ssh-totp verify --config /etc/hermod-ssh-totp/%u.json
 auth  optional  pam_permit.so
 ```
+
+Alpine 3.25 and newer have no `/etc/pam.d/sshd` to begin with: their packages keep it in
+`/usr/lib/pam.d/`, where the next update would overwrite a change. PAM reads that one only while
+there is none in `/etc/pam.d/`, so copy it there first and change the copy:
+
+```sh
+sudo install -d /etc/pam.d
+sudo cp /usr/lib/pam.d/sshd /etc/pam.d/sshd
+```
+
+About the two lines:
 
 - `expose_authtok` makes pam_exec ask for the "password", always with its own fixed prompt
   `Password: `, and hand the answer to the tool on standard input. The exit code decides.
