@@ -5,8 +5,8 @@
 #
 #   sudo e2e/openssh-pam-exec.sh /path/to/hermod-ssh-totp
 #
-# It rewrites /etc/pam.d/sshd for as long as it runs and puts it back afterwards,
-# adds two users and installs OpenSSH if it is missing - so it is meant for a
+# It rewrites /etc/pam.d/sshd for as long as it runs and puts it back afterwards
+# (or removes it, where there was none), adds two users and installs OpenSSH if it is missing - so it is meant for a
 # throwaway machine: a container (the CI's distribution matrix) or a VM. It
 # refuses to run anywhere else unless HERMOD_SSH_TOTP_E2E_ON_THIS_MACHINE=1 says so.
 #
@@ -14,7 +14,8 @@
 # the RHEL family (dnf), Alpine (apk) - and does on each what the README says to do
 # there: on Debian and Ubuntu examples/pam.d-sshd as it is; elsewhere the auth
 # lines of that file in place of the distribution's own, and the rest of the
-# distribution's /etc/pam.d/sshd kept.
+# distribution's file kept. That file is /etc/pam.d/sshd, or /usr/lib/pam.d/sshd
+# (Alpine since 3.25), which PAM reads only while there is none in /etc/pam.d.
 #
 # What it shows:
 #   1. publickey + the token of alice's configuration lets alice in;
@@ -70,11 +71,16 @@ work="$(mktemp -d)"
 tool=/usr/local/bin/hermod-ssh-totp
 log="$work/hermod-ssh-totp.log"
 sshd_pid=""
+pam_file=""
 failures=0
 
 cleanup() {
     [ -n "$sshd_pid" ] && kill "$sshd_pid" 2>/dev/null || true
-    [ -f "$work/pam.d-sshd.orig" ] && cp -p "$work/pam.d-sshd.orig" /etc/pam.d/sshd
+    case "$pam_file" in
+        "")              ;;                                                   # not touched yet
+        /etc/pam.d/sshd) cp -p "$work/pam.d-sshd.orig" /etc/pam.d/sshd ;;
+        *)               rm -f /etc/pam.d/sshd ;;                             # the distribution's own is elsewhere
+    esac
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -109,7 +115,19 @@ done
 
 # The README's files, as they are: what is documented is what is tested. Only the log moves into
 # the workspace, so that this run reads its own.
-cp -p /etc/pam.d/sshd "$work/pam.d-sshd.orig"
+for file in /etc/pam.d/sshd /usr/lib/pam.d/sshd; do
+    if [ -f "$file" ]; then
+        cp -p "$file" "$work/pam.d-sshd.orig"
+        pam_file="$file"
+        break
+    fi
+done
+if [ -z "$pam_file" ]; then
+    echo "There is no PAM file for sshd, neither in /etc/pam.d nor in /usr/lib/pam.d." >&2
+    exit 1
+fi
+echo "The distribution's PAM file: $pam_file"
+install -d -m 0755 /etc/pam.d
 if [ -f /etc/debian_version ]; then
     sed "s#log=/var/log/hermod-ssh-totp.log#log=$log#" "$examples/pam.d-sshd" > /etc/pam.d/sshd
 else
